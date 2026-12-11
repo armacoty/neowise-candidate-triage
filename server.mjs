@@ -5,7 +5,9 @@ import { classify } from "./mock-ai.mjs";
 const html = await readFile(new URL("./index.html", import.meta.url));
 
 function json(response, status, body) {
-  response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  response.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+  });
   response.end(JSON.stringify(body));
 }
 
@@ -16,8 +18,48 @@ async function handleTriage(request, response) {
   if (typeof text !== "string" || text.trim() === "") {
     return json(response, 400, { status: "invalid_input" });
   }
-  const result = JSON.parse(await classify(text));
-  return json(response, 200, { status: "ready", ...result });
+  const controller = new AbortController();
+  let timeoutId;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        controller.abort();
+        reject(new Error("Model timeout"));
+      }, 300);
+    });
+    const result = JSON.parse(
+      await Promise.race([
+        classify(text, { signal: controller.signal }),
+        timeout,
+      ]),
+    );
+    if (
+      result === null ||
+      typeof result !== "object" ||
+      !["delivery", "pricing", "other"].includes(result.topic) ||
+      typeof result.draft !== "string" ||
+      result.draft.trim() === ""
+    ) {
+      return json(response, 200, {
+        status: "manual_review",
+        topic: null,
+        draft: null,
+      });
+    }
+    return json(response, 200, {
+      status: "ready",
+      topic: result.topic,
+      draft: result.draft,
+    });
+  } catch {
+    return json(response, 200, {
+      status: "manual_review",
+      topic: null,
+      draft: null,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 createServer(async (request, response) => {
